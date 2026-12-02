@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flaggle — local</title>
+<style>
+  :root {
+    --green: #66b34d;
+    --dark: #1e1e1e;
+    --bg: #f4f1ea;
+    --card: #fffdf8;
+    --ink: #241c16;
+    --muted: #7a6f64;
+    --line: #e5ddd0;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    padding: 28px 16px 64px;
+  }
+  main { max-width: 760px; margin: 0 auto; }
+  header { text-align: center; margin-bottom: 22px; }
+  h1 { font-size: 2rem; margin: 0; letter-spacing: -.02em; }
+  header p { color: var(--muted); margin: 6px 0 0; font-size: .9rem; }
+
+  form {
+    display: flex; gap: 10px; flex-wrap: wrap;
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 14px; padding: 14px; margin-bottom: 18px;
+  }
+  #search {
+    flex: 1 1 240px; min-width: 0;
+    font: inherit; padding: 11px 13px; border-radius: 10px;
+    border: 1px solid #d8cfc0; background: #fff; color: var(--ink);
+  }
+  button {
+    font: inherit; padding: 11px 16px; border-radius: 10px;
+    border: 1px solid var(--ink); background: var(--ink); color: #fff;
+    cursor: pointer; font-weight: 600; letter-spacing: .02em;
+  }
+  button.ghost { background: #fff; color: var(--ink); border-color: #d8cfc0; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+
+  .error { color: #b3261e; font-size: .85rem; margin: -8px 0 14px 4px; min-height: 1em; }
+
+  #results { display: flex; flex-direction: column; gap: 10px; }
+  .row {
+    display: grid; grid-template-columns: 150px 1fr 1fr; gap: 12px; align-items: center;
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 12px; padding: 10px 12px;
+    animation: pop .35s ease both;
+  }
+  @keyframes pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .row .name { font-weight: 600; font-size: .95rem; }
+  .row img, .row canvas {
+    width: 100%; aspect-ratio: 3 / 2; object-fit: cover;
+    border-radius: 6px; display: block; background: #ddd;
+  }
+  .row .col { min-width: 0; }
+  .row .label { font-size: .65rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 4px; }
+
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 18px; font-size: .8rem; color: var(--muted); }
+  .swatch { width: 13px; height: 13px; border-radius: 4px; display: inline-block; vertical-align: -2px; margin-right: 5px; }
+
+  .banner {
+    margin: 0 0 18px; text-align: center;
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 14px; padding: 22px;
+  }
+  .banner.hidden { display: none; }
+  .banner h2 { margin: 0 0 6px; font-size: 1.35rem; }
+  .banner p { color: var(--muted); margin: 0 0 14px; }
+  .banner img { width: 180px; max-width: 60%; border-radius: 8px; display: block; margin: 0 auto 16px; }
+
+  @media (max-width: 560px) {
+    .row { grid-template-columns: 1fr 1fr; }
+    .row .name { grid-column: 1 / -1; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Flaggle</h1>
+    <p>Devine le drapeau. Vert = même couleur au même endroit.</p>
+  </header>
+
+  <form id="form">
+    <input id="search" list="countries" placeholder="Cherche un drapeau…" autocomplete="off" required>
+    <datalist id="countries"></datalist>
+    <button type="submit" id="guessBtn">GUESS</button>
+    <button type="button" class="ghost" id="giveUpBtn">GIVE UP</button>
+  </form>
+  <div class="error" id="error"></div>
+
+  <div class="banner hidden" id="banner">
+    <h2 id="bannerTitle"></h2>
+    <p id="bannerText"></p>
+    <img id="answerFlag" alt="">
+    <button id="againBtn">REJOUER</button>
+  </div>
+
+  <div id="results"></div>
+
+  <div class="legend">
+    <span><span class="swatch" style="background:#66b34d"></span>même couleur au même endroit</span>
+    <span><span class="swatch" style="background:#1e1e1e"></span>non identique</span>
+  </div>
+</main>
+
+<script>
+const GREEN = [102, 179, 77];
+const DARK  = [30, 30, 30];
+
+const $ = (id) => document.getElementById(id);
+const norm = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+let flags = [];
+let answer = null;          // pays à deviner (jamais affiché avant la fin)
+let guesses = [];           // codes déjà proposés
+let over = false;
+
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Image introuvable : " + src));
+    img.src = src;
+  });
+}
+
+function pixelsOf(img, w, h) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
+  return ctx.getImageData(0, 0, w, h).data;
+}
+
+// Masque : vert si le pixel du guess est identique au pixel de la réponse.
+function compare(guessImg, answerImg, outCanvas) {
+  const w = outCanvas.width, h = outCanvas.height;
+  const a = pixelsOf(guessImg, w, h);
+  const b = pixelsOf(answerImg, w, h);
+  const ctx = outCanvas.getContext("2d");
+  const out = ctx.createImageData(w, h);
+
+  for (let i = 0; i < a.length; i += 4) {
+    const same = a[i] === b[i] && a[i + 1] === b[i + 1] && a[i + 2] === b[i + 2];
+    const c = same ? GREEN : DARK;
+    out.data[i] = c[0]; out.data[i + 1] = c[1]; out.data[i + 2] = c[2]; out.data[i + 3] = 255;
+  }
+  ctx.putImageData(out, 0, 0);
+}
+
+const src = (code) => `flags/${code.toLowerCase()}.png`;
+
+function addRow(flag) {
+  const row = document.createElement("div");
+  row.className = "row";
+
+  const name = document.createElement("div");
+  name.className = "name";
+  name.textContent = flag.name;
+
+  const colGuess = document.createElement("div");
+  colGuess.className = "col";
+  const l1 = document.createElement("div"); l1.className = "label"; l1.textContent = "Ton guess";
+  const img = document.createElement("img"); img.src = src(flag.code); img.alt = flag.name;
+  colGuess.append(l1, img);
+
+  const colMask = document.createElement("div");
+  colMask.className = "col";
+  const l2 = document.createElement("div"); l2.className = "label"; l2.textContent = "Comparaison";
+  const canvas = document.createElement("canvas"); canvas.width = 360; canvas.height = 240;
+  colMask.append(l2, canvas);
+
+  row.append(name, colGuess, colMask);
+  $("results").prepend(row);   // le dernier résultat apparaît en haut
+  return canvas;
+}
+
+async function submitGuess(name) {
+  if (over) return;
+
+  const flag = flags.find((f) => norm(f.name) === norm(name));
+  if (!flag) { $("error").textContent = "Drapeau inconnu. Choisis dans la liste."; return; }
+  if (guesses.includes(flag.code)) { $("error").textContent = "Tu as déjà proposé ce drapeau."; return; }
+
+  $("error").textContent = "";
+  guesses.push(flag.code);
+  $("search").value = "";
+  $("search").focus();
+
+  const canvas = addRow(flag);
+  const [gi, ai] = await Promise.all([loadImage(src(flag.code)), loadImage(src(answer.code))]);
+  compare(gi, ai, canvas);
+
+  if (flag.code === answer.code) win();
+}
+
+function win() {
+  over = true;
+  $("guessBtn").disabled = true;
+  $("giveUpBtn").disabled = true;
+  $("search").disabled = true;
+  showBanner("Trouvé !", `La réponse était ${answer.name}, en ${guesses.length} essai${guesses.length > 1 ? "s" : ""}.`);
+}
+
+function giveUp() {
+  if (over) return;
+  if (!confirm("Abandonner et voir la réponse ?")) return;
+  over = true;
+  $("guessBtn").disabled = true;
+  $("giveUpBtn").disabled = true;
+  $("search").disabled = true;
+  showBanner("La réponse", `Tu as abandonné après ${guesses.length} essai${guesses.length > 1 ? "s" : ""}. C'était ${answer.name}.`);
+}
+
+function showBanner(title, text) {
+  $("bannerTitle").textContent = title;
+  $("bannerText").textContent = text;
+  $("answerFlag").src = src(answer.code);
+  $("answerFlag").alt = answer.name;
+  $("banner").classList.remove("hidden");
+}
+
+function newGame() {
+  answer = flags[Math.floor(Math.random() * flags.length)];
+  guesses = [];
+  over = false;
+  $("results").innerHTML = "";
+  $("error").textContent = "";
+  $("banner").classList.add("hidden");
+  $("guessBtn").disabled = false;
+  $("giveUpBtn").disabled = false;
+  $("search").disabled = false;
+  $("search").value = "";
+  $("search").focus();
+}
+
+async function init() {
+  flags = await (await fetch("flags.json")).json();
+  flags.sort((a, b) => a.name.localeCompare(b.name, "fr"));
+  $("countries").innerHTML = flags.map((f) => `<option value="${f.name.replace(/"/g, "&quot;")}">`).join("");
+
+  $("form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitGuess($("search").value);
+  });
+  $("giveUpBtn").addEventListener("click", giveUp);
+  $("againBtn").addEventListener("click", newGame);
+
+  newGame();
+}
+
+init().catch((e) => {
+  $("error").textContent = "Erreur : " + e.message + " — lance un serveur local (http://localhost:8000).";
+});
+</script>
+</body>
+</html>
